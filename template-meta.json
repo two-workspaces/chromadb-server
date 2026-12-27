@@ -2,6 +2,7 @@
   "name": "ChromaDB",
   "short_name": "ChromaDB Server",
   "description": "Chroma vector database for embeddings and RAG, closed with a token",
-  "category": "AI/ML",
-  "image": "https://raw.githubusercontent.com/two-workspaces/chromadb-server/main/icon.svg"
+  "category": "Storage",
+  "image": "https://raw.githubusercontent.com/two-workspaces/chromadb-server/main/icon.svg",
+  "id": "c6222486-f0eb-4a78-8d75-e41fc0a5c382"
 }

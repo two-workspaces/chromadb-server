@@ -49,6 +49,11 @@ run_chroma() {
 		MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}" ${pass[@]+"${pass[@]}"} chroma run /usr/local/share/railway/config.yaml
 }
 
+run_caddy() {
+	exec setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH="$PATH" HOME=/tmp PORT="$PORT" CHROMA_TOKEN="$token" \
+		GOMEMLIMIT=96MiB caddy run --adapter caddyfile --config /usr/local/share/railway/Caddyfile
+}
+
 chroma= caddy=
 stop() {
 	trap '' TERM INT
@@ -59,36 +64,40 @@ stop() {
 }
 trap stop TERM INT
 
+# Keeps both running. When Chroma needs more memory than the service has, the kernel can kill
+# Caddy with it, so each is looked at every second and started again on its own.
 fails=0
 while :; do
-	started=$SECONDS
-	(run_chroma) > >(tee $out) 2>&1 &
-	chroma=$!
+	if [ -z "$chroma" ]; then
+		(run_chroma) > >(tee $out) 2>&1 &
+		chroma=$!
+		started=$SECONDS
+	fi
 	if [ -z "$caddy" ]; then
-		setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH="$PATH" HOME=/tmp PORT="$PORT" CHROMA_TOKEN="$token" \
-			GOMEMLIMIT=96MiB caddy run --adapter caddyfile --config /usr/local/share/railway/Caddyfile &
+		(run_caddy) &
 		caddy=$!
 		log "the door is open on port $PORT ($mem)"
 	fi
-	wait -n "$chroma" "$caddy"
-	code=$?
+	sleep 1 &
+	wait $!
 	if ! kill -0 "$caddy" 2>/dev/null; then
-		log "Caddy stopped: restarting the container"
-		kill -TERM "$chroma" 2>/dev/null
-		wait "$chroma" 2>/dev/null
-		exit 1
+		wait "$caddy" 2>/dev/null
+		log "Caddy stopped with code $?: starting it again"
+		caddy=
 	fi
+	kill -0 "$chroma" 2>/dev/null && continue
+	wait "$chroma" 2>/dev/null
+	code=$?
+	chroma=
 	why="with code $code"
 	[ $code != 137 ] || why="because it was killed, most likely for using more memory than the service has"
-	log "Chroma stopped $why"
+	log "Chroma stopped $why: starting it again"
 	# Killed for memory is not a setup problem: indexes load when a client asks for them, so a
 	# fresh start works again and the other collections stay available.
 	if [ $code != 137 ] && [ $((SECONDS - started)) -lt 20 ]; then fails=$((fails + 1)); else fails=0; fi
 	if [ $fails -ge 5 ]; then
-		kill -TERM "$caddy" 2>/dev/null
-		wait "$caddy" 2>/dev/null
+		[ -z "$caddy" ] || kill -TERM "$caddy" 2>/dev/null && wait "$caddy" 2>/dev/null
 		last=$(tail -c 1500 $out | sed 's/\x1b\[[0-9;]*m//g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' | grep -v '^ *$' | tail -n 6)
 		notice "Chroma can't start" "It stopped five times in a row $why. Its last words: <pre style=\"white-space:pre-wrap\">$last</pre> If you added a <code>CHROMA_</code> variable, remove it. If the volume is full or the service is short of memory, make it larger. Then redeploy."
 	fi
-	sleep $((fails + 1))
 done
