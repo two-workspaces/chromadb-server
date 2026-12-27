@@ -1,0 +1,79 @@
+# The door in front of Chroma. A request goes through only with the token, on every path and
+# with every method. The one exception is GET /healthz, for Railway's health check: it asks
+# Chroma whether it is up and answers with a fixed word.
+{
+	admin off
+	auto_https off
+	persist_config off
+	log {
+		level ERROR
+	}
+	servers {
+		trusted_proxies static private_ranges 100.64.0.0/10
+	}
+}
+
+(chroma) {
+	reverse_proxy 127.0.0.1:8001 {
+		header_up -Authorization
+		header_up -X-Chroma-Token
+	}
+}
+
+:{$PORT} {
+	@health {
+		method GET HEAD
+		path /healthz
+	}
+	handle @health {
+		rewrite * /api/v2/healthcheck
+		reverse_proxy 127.0.0.1:8001 {
+			header_up -Authorization
+			header_up -X-Chroma-Token
+			@up status 2xx
+			handle_response @up {
+				respond "ok" 200
+			}
+			handle_response {
+				respond "not ready" 503
+			}
+		}
+	}
+
+	# Both headers that Chroma's own clients can send.
+	@bearer header Authorization "Bearer {$CHROMA_TOKEN}"
+	@token header X-Chroma-Token "{$CHROMA_TOKEN}"
+	handle @bearer {
+		import chroma
+	}
+	handle @token {
+		import chroma
+	}
+
+	handle {
+		header Cache-Control no-store
+		header WWW-Authenticate Bearer
+		@page {
+			method GET HEAD
+			path /
+			header Accept *text/html*
+		}
+		handle @page {
+			root * /usr/local/share/railway
+			rewrite * /index.html
+			file_server {
+				status 401
+			}
+		}
+		handle {
+			header Content-Type application/json
+			respond `{"error":"AuthorizationError","message":"Missing or wrong token. Send the service's CHROMA_TOKEN as Authorization: Bearer TOKEN or X-Chroma-Token: TOKEN."}` 401
+		}
+	}
+
+	handle_errors {
+		header Content-Type application/json
+		header Retry-After 5
+		respond `{"error":"ServiceUnavailable","message":"Chroma is not answering right now. Try again in a few seconds."}` {err.status_code}
+	}
+}

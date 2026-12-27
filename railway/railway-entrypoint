@@ -1,0 +1,94 @@
+#!/bin/bash
+# Start script for Chroma on Railway: checks the variables and the volume, then runs Chroma on
+# the loopback address and Caddy, which asks for the token, on the public port. What can't work
+# shows a page saying what to fix, and the deploy stays up.
+set -uo pipefail
+log() { echo "railway: $*"; }
+notice() { exec railway-notice "$@"; }
+data=/data
+
+case "${PORT:-}" in '' | *[!0-9]*) PORT=8000 ;; esac
+[ "$PORT" != 8001 ] || notice "Change PORT" "Port 8001 is the one Chroma uses inside this container. Set <b>PORT</b> back to <code>8000</code> and redeploy."
+export PORT
+
+token=${CHROMA_TOKEN:-}
+if ! [[ $token =~ ^[A-Za-z0-9._~-]{16,256}$ ]]; then
+	notice "Set CHROMA_TOKEN" "The service variable <b>CHROMA_TOKEN</b> must be 16 to 256 letters, digits, dots, dashes, underscores or tildes. It is the only thing that keeps strangers out of this database, so Chroma doesn't start without it. Generate one with <code>openssl rand -hex 32</code>, set it and redeploy."
+fi
+
+if ! awk -v d="$data" '$2 == d { found = 1 } END { exit !found }' /proc/self/mounts; then
+	notice "Attach a volume at $data" "Chroma keeps every collection in <code>$data</code>, and this service has no volume there, so a redeploy would delete them. Attach one with that mount path and redeploy."
+fi
+
+# A Railway volume belongs to root. Chroma runs without root rights. A volume written by
+# another Chroma image is taken over as it is.
+find $data -path $data/lost+found -prune -o ! -user chroma -exec chown -h chroma:chroma {} +
+
+# Memory this service may use, in MB, for the log. A Railway replica that runs as a VM has no
+# cgroup limit on some boots, and then the machine's own memory is the best answer there is.
+limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
+if [[ $limit =~ ^[0-9]+$ ]] && [ "$limit" -lt $((1 << 40)) ]; then
+	mem="$((limit / 1048576)) MB limit"
+else
+	mem="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo) MB in this machine"
+fi
+
+# Chroma reads settings from CHROMA_* variables. The ones that would open it to the network or
+# move its data stay out; the rest, such as CHROMA_ALLOW_RESET, are passed on.
+pass=()
+while IFS= read -r v; do
+	case $v in
+	CHROMA_TOKEN | CHROMA_PORT | CHROMA_LISTEN_ADDRESS | CHROMA_PERSIST_PATH | CHROMA_*_URL | CHROMA_*HOST*) ;;
+	*) pass+=("$v=${!v}") ;;
+	esac
+done < <(compgen -e CHROMA_)
+
+out=/tmp/chroma.log
+run_chroma() {
+	exec setpriv --reuid=chroma --regid=chroma --init-groups env -i PATH="$PATH" HOME=/tmp RUST_BACKTRACE=0 \
+		MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}" ${pass[@]+"${pass[@]}"} chroma run /usr/local/share/railway/config.yaml
+}
+
+chroma= caddy=
+stop() {
+	trap '' TERM INT
+	[ -z "$caddy" ] || kill -TERM "$caddy" 2>/dev/null && wait "$caddy" 2>/dev/null
+	[ -z "$chroma" ] || kill -TERM "$chroma" 2>/dev/null && wait "$chroma" 2>/dev/null
+	log "stopped"
+	exit 0
+}
+trap stop TERM INT
+
+fails=0
+while :; do
+	started=$SECONDS
+	(run_chroma) > >(tee $out) 2>&1 &
+	chroma=$!
+	if [ -z "$caddy" ]; then
+		setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH="$PATH" HOME=/tmp PORT="$PORT" CHROMA_TOKEN="$token" \
+			GOMEMLIMIT=96MiB caddy run --adapter caddyfile --config /usr/local/share/railway/Caddyfile &
+		caddy=$!
+		log "the door is open on port $PORT ($mem)"
+	fi
+	wait -n "$chroma" "$caddy"
+	code=$?
+	if ! kill -0 "$caddy" 2>/dev/null; then
+		log "Caddy stopped: restarting the container"
+		kill -TERM "$chroma" 2>/dev/null
+		wait "$chroma" 2>/dev/null
+		exit 1
+	fi
+	why="with code $code"
+	[ $code != 137 ] || why="because it was killed, most likely for using more memory than the service has"
+	log "Chroma stopped $why"
+	# Killed for memory is not a setup problem: indexes load when a client asks for them, so a
+	# fresh start works again and the other collections stay available.
+	if [ $code != 137 ] && [ $((SECONDS - started)) -lt 20 ]; then fails=$((fails + 1)); else fails=0; fi
+	if [ $fails -ge 5 ]; then
+		kill -TERM "$caddy" 2>/dev/null
+		wait "$caddy" 2>/dev/null
+		last=$(tail -c 1500 $out | sed 's/\x1b\[[0-9;]*m//g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' | grep -v '^ *$' | tail -n 6)
+		notice "Chroma can't start" "It stopped five times in a row $why. Its last words: <pre style=\"white-space:pre-wrap\">$last</pre> If you added a <code>CHROMA_</code> variable, remove it. If the volume is full or the service is short of memory, make it larger. Then redeploy."
+	fi
+	sleep $((fails + 1))
+done

@@ -1,0 +1,4 @@
+# Chroma's own settings. Only the container itself can reach this address; Caddy is the door.
+persist_path: "/data"
+listen_address: "127.0.0.1"
+port: 8001

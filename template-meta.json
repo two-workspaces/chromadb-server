@@ -1,0 +1,7 @@
+{
+  "name": "ChromaDB",
+  "short_name": "ChromaDB Server",
+  "description": "Chroma vector database for embeddings and RAG, closed with a token",
+  "category": "AI/ML",
+  "image": "https://raw.githubusercontent.com/two-workspaces/chromadb-server/main/icon.svg"
+}
