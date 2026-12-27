@@ -64,7 +64,7 @@ const client = new ChromaClient({
 | 0.5 GB | about 49,000 |
 | 1 GB | about 116,000 |
 
-Searches took about 0.06 to 0.2 seconds at both sizes, measured from outside Railway. Import in batches of about 200: batches of 1,000 from eight clients at once left memory in use, and at 0.5 GB writes paused at 26,000 to 32,000 vectors. A redeploy frees it.
+Searches took about 0.06 to 0.2 seconds at both sizes, measured from outside Railway. Import in batches of about 200: batches of 1,000 from eight clients at once left memory in use, and at 0.5 GB writes paused as early as 26,000 vectors. A redeploy frees it. The first search after a redeploy loads the collection, which took about 5 seconds with 49,000 vectors.
 
 Smaller vectors take less: 40,000 with 384 dimensions used 0.18 GB. Almost empty, the service used about 0.05 GB.
 
