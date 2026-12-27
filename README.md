@@ -59,11 +59,16 @@ const client = new ChromaClient({
 
 **Memory.** Chroma holds the collections in use in memory. Measured on Railway with vectors of 1,536 dimensions and a short text for each:
 
-MEMTABLE
+| Memory limit | Vectors before writes paused |
+| --- | --- |
+| 0.5 GB | about 49,000 |
+| 1 GB | about 116,000 |
 
-Vectors with fewer dimensions take less: with 384 dimensions, about four times as many fit. Empty, the service uses about 0.03 GB.
+Searches took about 0.06 to 0.2 seconds at both sizes, measured from outside Railway. Import in batches of about 200: batches of 1,000 from eight clients at once left memory in use, and at 0.5 GB writes paused at 26,000 to 32,000 vectors. A redeploy frees it.
 
-**Disk.** Those vectors took about 11 GB per million on the volume. When the volume is almost full, writes pause. Make it larger and redeploy.
+Smaller vectors take less: 40,000 with 384 dimensions used 0.18 GB. Almost empty, the service used about 0.05 GB.
+
+**Disk.** Those vectors took about 10 GB per million on the volume. When the volume is almost full, writes pause. Make it larger and redeploy.
 
 **"Error finding id".** If Chroma is killed while it saves an index, some searches in that collection can fail with this message from then on. The records are still there. Copy them to a new collection with `get(limit=500, offset=…, include=["embeddings", "documents", "metadatas"])` and `add`, delete the old collection, and give the new one its name with `modify(name=…)`.
 
