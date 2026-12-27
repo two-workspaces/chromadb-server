@@ -8,12 +8,12 @@ FROM caddy:2.11.9-alpine AS caddy
 FROM chromadb/chroma:1.5.9
 COPY --from=caddy /usr/bin/caddy /usr/local/bin/caddy
 COPY railway/config.yaml railway/Caddyfile railway/notice.Caddyfile railway/index.html /usr/local/share/railway/
-COPY --chmod=0755 railway/railway-entrypoint railway/railway-notice /usr/local/bin/
+COPY --chmod=0755 railway/railway-entrypoint railway/railway-notice railway/railway-paused /usr/local/bin/
 
 RUN set -eux; \
 	useradd --uid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin chroma; \
 	bash -n /usr/local/bin/railway-entrypoint; bash -n /usr/local/bin/railway-notice; \
-	command -v setpriv dumb-init chroma; \
+	perl -c /usr/local/bin/railway-paused; command -v setpriv dumb-init chroma; \
 	cd /usr/local/share/railway; \
 	PORT=8000 CHROMA_TOKEN=build caddy validate --adapter caddyfile --config Caddyfile; \
 	PORT=8000 caddy validate --adapter caddyfile --config notice.Caddyfile; \

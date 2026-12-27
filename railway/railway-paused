@@ -1,0 +1,33 @@
+#!/usr/bin/perl
+# Answers writes while they are paused. A web server that answers before it has read a large
+# request cuts the connection, and the client then sees a network error instead of the reason.
+# So this reads the whole request, throws it away, and answers with the reason. Loopback only.
+use strict;
+use warnings;
+use IO::Socket::INET;
+my %why = (
+	memory => q({"error":"InsufficientMemory","message":"Writes are paused: Chroma has almost used up this service's memory. Raise the service's memory limit. After a large import a redeploy also helps, since it frees what the import left behind. Searches and reads still work."}),
+	disk => q({"error":"InsufficientStorage","message":"Writes are paused: the volume is almost full. Make the volume larger and redeploy. Searches and reads still work."}),
+);
+my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 8002, Listen => 64, ReuseAddr => 1)
+	or die "paused: $!\n";
+$SIG{CHLD} = 'IGNORE';
+while (1) {
+	my $c = $server->accept or next;
+	my $pid = fork;
+	if (!defined $pid || $pid) { close $c; next }
+	alarm 120;
+	my $head = '';
+	while ($head !~ /\r\n\r\n/ && length $head < 65536) { sysread($c, $head, 16384, length $head) or exit }
+	my ($top, $rest) = split /\r\n\r\n/, $head, 2;
+	my $key = $top =~ m{^\S+ /disk} ? 'disk' : 'memory';
+	if ($top =~ /^content-length:\s*(\d+)/im) {
+		my $left = $1 - length $rest;
+		while ($left > 0) { my $n = sysread($c, my $buf, 65536) or exit; $left -= $n }
+	} elsif ($top =~ /^transfer-encoding:.*chunked/im) {
+		my $tail = $rest;
+		while ($tail !~ /(?:^|\r\n)0\r\n\r\n$/) { sysread($c, my $buf, 65536) or exit; $tail = substr($tail . $buf, -16) }
+	}
+	print $c "HTTP/1.1 507 Insufficient Storage\r\nContent-Type: application/json\r\nContent-Length: " . length($why{$key}) . "\r\nConnection: close\r\n\r\n$why{$key}";
+	exit;
+}
