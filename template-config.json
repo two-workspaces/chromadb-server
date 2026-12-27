@@ -6,7 +6,7 @@
       "name": "ChromaDB",
       "build": {},
       "source": {
-        "image": "ghcr.io/two-workspaces/chromadb-server:1d76e7c"
+        "image": "ghcr.io/two-workspaces/chromadb-server:31cecb8"
       },
       "deploy": {
         "startCommand": null,

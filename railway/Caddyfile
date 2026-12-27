@@ -14,9 +14,34 @@
 }
 
 (chroma) {
-	reverse_proxy 127.0.0.1:8001 {
-		header_up -Authorization
-		header_up -X-Chroma-Token
+	# The entrypoint pauses writes when the next ones could get Chroma killed or fill the volume.
+	@nomemory {
+		path_regexp /(add|upsert|update)/*$
+		file {
+			root /tmp/railway-door
+			try_files /memory
+		}
+	}
+	@nodisk {
+		path_regexp /(add|upsert|update)/*$
+		file {
+			root /tmp/railway-door
+			try_files /disk
+		}
+	}
+	handle @nomemory {
+		header Content-Type application/json
+		respond `{"error":"InsufficientMemory","message":"Writes are paused: Chroma has almost used up this service's memory. Raise the service's memory limit or delete collections and redeploy. Searches and reads still work."}` 507
+	}
+	handle @nodisk {
+		header Content-Type application/json
+		respond `{"error":"InsufficientStorage","message":"Writes are paused: the volume is almost full. Make the volume larger and redeploy. Searches and reads still work."}` 507
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8001 {
+			header_up -Authorization
+			header_up -X-Chroma-Token
+		}
 	}
 }
 
